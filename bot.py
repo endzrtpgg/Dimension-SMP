@@ -789,10 +789,16 @@ async def on_voice_state_update(
 
     # Find which configured generator channel was joined.
     generator_limit = None
-    for setting_name, limit in VOICE_GENERATORS.values():
+    generated_name = None
+    for generator_key, (setting_name, limit) in VOICE_GENERATORS.items():
         configured_id = get_setting(guild.id, setting_name)
         if configured_id and after.channel.id == int(configured_id):
             generator_limit = limit
+            generated_name = {
+                "duo": "2️⃣ | DUO",
+                "trio": "3️⃣ | TRIO",
+                "squad": "4️⃣｜sǫᴜᴀᴅ"
+            }[generator_key]
             break
 
     if generator_limit is None:
@@ -801,7 +807,7 @@ async def on_voice_state_update(
     generator = after.channel
     try:
         room = await guild.create_voice_channel(
-            name=generator.name,
+            name=generated_name,
             category=generator.category,
             user_limit=generator_limit,
             overwrites=generator.overwrites,
