@@ -275,13 +275,46 @@ async def okchannel(interaction: discord.Interaction, channel: discord.TextChann
 @bot.tree.command(name="oktop", description="Zeigt die OK-Bestenliste.")
 async def oktop(interaction: discord.Interaction):
     rows = DB.execute(
-        "SELECT user_id, username, count FROM ok_scores WHERE guild_id=? ORDER BY count DESC LIMIT 10",
+        "SELECT user_id, username, count FROM ok_scores WHERE guild_id=? ORDER BY count DESC, user_id ASC LIMIT 10",
         (interaction.guild_id,)
     ).fetchall()
-    lines = [f"**{i}.** <@{uid}> — **{count:,} OKs**" for i, (uid, name, count) in enumerate(rows, 1)]
-    await interaction.response.send_message(
-        embed=make_embed("👌 OK Bestenliste", "\n".join(lines) or "Noch keine OKs.")
+
+    all_rows = DB.execute(
+        "SELECT user_id, count FROM ok_scores WHERE guild_id=? ORDER BY count DESC, user_id ASC",
+        (interaction.guild_id,)
+    ).fetchall()
+
+    medals = ["🥇", "🥈", "🥉"]
+    lines = []
+    for position, (user_id, username, count) in enumerate(rows, 1):
+        label = medals[position - 1] if position <= 3 else f"**#{position}**"
+        lines.append(f"{label} <@{user_id}> — **{count:,} OKs**")
+
+    personal_rank = next(
+        (position for position, (user_id, count) in enumerate(all_rows, 1)
+         if user_id == interaction.user.id),
+        None
     )
+    personal_count = next(
+        (count for user_id, count in all_rows if user_id == interaction.user.id),
+        0
+    )
+
+    description = "\n".join(lines) if lines else "Noch keine OKs gezählt."
+    if personal_rank is not None:
+        description += (
+            "\n\n👤 **Dein persönlicher Rang**\n"
+            f"**#{personal_rank}** — **{personal_count:,} OKs**"
+        )
+    else:
+        description += "\n\n👤 **Dein persönlicher Rang**\nNoch nicht in der Bestenliste."
+
+    leaderboard = discord.Embed(
+        title="🏆 OK LEADERBOARD",
+        description=description,
+        color=discord.Color.from_rgb(145, 70, 255)
+    )
+    await interaction.response.send_message(embed=leaderboard)
 
 
 # Counting
