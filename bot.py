@@ -154,6 +154,14 @@ class TicketCloseView(discord.ui.View):
                 reason="Ticket geschlossen"
             )
 
+        # Mark the topic so a new ticket can be opened in this category.
+        topic = channel.topic or ""
+        if "ticket-status=closed" not in topic:
+            await channel.edit(
+                topic=(topic + " | ticket-status=closed")[:1024],
+                reason="Ticket als geschlossen markieren"
+            )
+
         # Replace the original button message instead of sending duplicate close notices.
         await interaction.response.edit_message(
             content="🔒 **Dieses Ticket wurde geschlossen.** Das Team kann es jetzt löschen.",
@@ -180,18 +188,27 @@ class TicketTypeSelect(discord.ui.Select):
         if guild is None:
             return await interaction.response.send_message("❌ Das geht nur auf einem Server.", ephemeral=True)
 
-        existing = next(
-            (channel for channel in guild.text_channels
-             if channel.topic and f"ticket-owner={interaction.user.id}" in channel.topic),
-            None
-        )
-        if existing:
-            return await interaction.response.send_message(
-                f"Du hast bereits ein Ticket: {existing.mention}", ephemeral=True
-            )
-
         key = self.values[0]
         label, emoji = TICKET_TYPES[key]
+
+        # Only prevent a second OPEN ticket in the same category.
+        # Tickets in other categories, and previously closed tickets, are allowed.
+        existing = None
+        for channel in guild.text_channels:
+            topic = channel.topic or ""
+            if f"ticket-owner={interaction.user.id}" not in topic or f"| {label} |" not in topic:
+                continue
+            owner_overwrite = channel.overwrites_for(interaction.user)
+            is_closed = owner_overwrite.send_messages is False or "ticket-status=closed" in topic
+            if not is_closed:
+                existing = channel
+                break
+
+        if existing:
+            return await interaction.response.send_message(
+                f"Du hast in **{label}** bereits ein offenes Ticket: {existing.mention}",
+                ephemeral=True
+            )
         safe_name = re.sub(r"[^a-z0-9-]", "-", interaction.user.name.lower()).strip("-")[:18] or "mitglied"
         overwrites = {
             guild.default_role: discord.PermissionOverwrite(view_channel=False),
