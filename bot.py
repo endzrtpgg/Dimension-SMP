@@ -80,7 +80,7 @@ async def autorole(interaction: discord.Interaction, role: discord.Role):
 @bot.tree.command(name="embed", description="Erstellt ein frei gestaltbares Dimension-SMP Embed.")
 @app_commands.describe(
     titel="Überschrift des Embeds (Markdown wird unterstützt)",
-    beschreibung="Text. Unterstützt **fett**, *kursiv*, __unterstrichen__, ~~durchgestrichen~~, ||Spoiler|| und Markdown-Überschriften mit #",
+    beschreibung="Embed-Text mit Discord-Markdown wie fett, Spoiler und Überschriften.",
     farbe="Farbe des linken Embed-Streifens als Hex-Code, z. B. #8A2BE2",
     autor="Name über dem Embed",
     autor_icon_url="Kleines Bild neben dem Autor (URL)",
