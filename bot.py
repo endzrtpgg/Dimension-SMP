@@ -76,18 +76,21 @@ async def autorole(interaction: discord.Interaction, role: discord.Role):
     await interaction.response.send_message(f"✅ Auto Role gesetzt: {role.mention}", ephemeral=True)
 
 
-# Embed builder: options for styling, links, images and up to 25 fields.
+# Embed builder: Discord Markdown, accent color, images, footer logo and optional pings.
 @bot.tree.command(name="embed", description="Erstellt ein frei gestaltbares Dimension-SMP Embed.")
 @app_commands.describe(
-    titel="Überschrift des Embeds",
-    beschreibung="Haupttext des Embeds",
-    farbe="Hex-Farbe, zum Beispiel #2ECC71",
+    titel="Überschrift des Embeds (Markdown wird unterstützt)",
+    beschreibung="Text. Unterstützt **fett**, *kursiv*, __unterstrichen__, ~~durchgestrichen~~, ||Spoiler|| und Markdown-Überschriften mit #",
+    farbe="Farbe des linken Embed-Streifens als Hex-Code, z. B. #8A2BE2",
     autor="Name über dem Embed",
-    footer="Kleiner Text am unteren Rand",
-    bild_url="Großes Bild (HTTP- oder HTTPS-Link)",
-    thumbnail_url="Kleines Vorschaubild (HTTP- oder HTTPS-Link)",
-    link="URL, auf die der Titel verweisen soll",
-    felder="Ein Feld pro Zeile im Format: Name | Inhalt"
+    autor_icon_url="Kleines Bild neben dem Autor (URL)",
+    footer="Text ganz unten im Embed",
+    footer_logo_url="Kleines Logo neben dem Footer-Text (URL)",
+    bild_url="Großes Bild im unteren Bereich des Embeds (URL)",
+    thumbnail_url="Kleines Bild oben rechts (URL)",
+    link="URL, auf die der Embed-Titel verweisen soll",
+    felder="Ein Feld pro Zeile: Name | Inhalt. Markdown ist in den Inhalten möglich.",
+    ping_text="Optionale Nachricht außerhalb des Embeds; hier funktionieren @everyone, @here und Rollen-Pings."
 )
 async def embed_cmd(
     interaction: discord.Interaction,
@@ -95,26 +98,36 @@ async def embed_cmd(
     beschreibung: str = "",
     farbe: str = "#2ECC71",
     autor: str | None = None,
+    autor_icon_url: str | None = None,
     footer: str | None = "DIMENSION SMP",
+    footer_logo_url: str | None = None,
     bild_url: str | None = None,
     thumbnail_url: str | None = None,
     link: str | None = None,
-    felder: str | None = None
+    felder: str | None = None,
+    ping_text: str | None = None
 ):
     if not await admin_only(interaction):
         return
 
     if not re.fullmatch(r"#?[0-9a-fA-F]{6}", farbe):
         return await interaction.response.send_message(
-            "❌ Ungültige Farbe. Bitte nutze zum Beispiel **#2ECC71**.", ephemeral=True
+            "❌ Ungültige Farbe. Bitte nutze einen Hex-Code wie **#8A2BE2**.",
+            ephemeral=True
         )
 
-    for candidate in (bild_url, thumbnail_url, link):
+    for candidate in (autor_icon_url, footer_logo_url, bild_url, thumbnail_url, link):
         if not valid_http_url(candidate):
             return await interaction.response.send_message(
                 "❌ Bild- und Link-Adressen müssen mit http:// oder https:// beginnen.",
                 ephemeral=True
             )
+
+    if ping_text and len(ping_text) > 2000:
+        return await interaction.response.send_message(
+            "❌ Der Ping-Text darf höchstens 2000 Zeichen lang sein.",
+            ephemeral=True
+        )
 
     color_value = int(farbe.removeprefix("#"), 16)
     card = discord.Embed(
@@ -125,9 +138,9 @@ async def embed_cmd(
     )
 
     if autor:
-        card.set_author(name=autor[:256])
-    if footer:
-        card.set_footer(text=footer[:2048])
+        card.set_author(name=autor[:256], icon_url=autor_icon_url)
+    if footer or footer_logo_url:
+        card.set_footer(text=(footer or "")[:2048], icon_url=footer_logo_url)
     if bild_url:
         card.set_image(url=bild_url)
     if thumbnail_url:
@@ -167,10 +180,16 @@ async def embed_cmd(
             ephemeral=True
         )
 
-    target = interaction.channel
-    await target.send(embed=card)
+    # Pings must be in the normal message content, not inside the embed.
+    allowed = discord.AllowedMentions(everyone=True, users=True, roles=True)
+    await interaction.channel.send(
+        content=ping_text or None,
+        embed=card,
+        allowed_mentions=allowed
+    )
     await interaction.response.send_message(
-        f"✅ Dein Embed wurde in {target.mention} gesendet.", ephemeral=True
+        f"✅ Dein Embed wurde in {interaction.channel.mention} gesendet.",
+        ephemeral=True
     )
 
 
