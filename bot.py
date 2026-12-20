@@ -10,15 +10,17 @@ from database import DB, get_setting, set_setting
 load_dotenv()
 TOKEN = os.getenv("DISCORD_TOKEN")
 if not TOKEN:
-    raise RuntimeError("DISCORD_TOKEN fehlt. Lege lokal eine .env-Datei an.")
+    raise RuntimeError("DISCORD_TOKEN fehlt. Lege ihn bei deinem Hoster als Umgebungsvariable an.")
 
 intents = discord.Intents.default()
 intents.members = True
 intents.message_content = True
 
+
 class DimensionBot(commands.Bot):
     async def setup_hook(self):
         await self.tree.sync()
+
 
 bot = DimensionBot(command_prefix=commands.when_mentioned, intents=intents)
 
@@ -27,6 +29,10 @@ GREEN = discord.Color.from_rgb(46, 204, 113)
 
 def make_embed(title: str, description: str = ""):
     return discord.Embed(title=title, description=description, color=GREEN)
+
+
+def valid_http_url(value: str | None) -> bool:
+    return value is None or value.startswith(("https://", "http://"))
 
 
 async def admin_only(interaction: discord.Interaction) -> bool:
@@ -50,7 +56,7 @@ async def on_member_join(member: discord.Member):
     raw_role = get_setting(member.guild.id, "autorole")
     if raw_role:
         role = member.guild.get_role(int(raw_role))
-        if role and role < member.guild.me.top_role:
+        if role and member.guild.me and role < member.guild.me.top_role:
             try:
                 await member.add_roles(role, reason="Dimension SMP Auto Role")
             except discord.Forbidden:
@@ -62,7 +68,7 @@ async def on_member_join(member: discord.Member):
 async def autorole(interaction: discord.Interaction, role: discord.Role):
     if not await admin_only(interaction):
         return
-    if role >= interaction.guild.me.top_role:
+    if not interaction.guild.me or role >= interaction.guild.me.top_role:
         return await interaction.response.send_message(
             "❌ Meine Bot-Rolle muss über der ausgewählten Rolle stehen.", ephemeral=True
         )
@@ -70,25 +76,105 @@ async def autorole(interaction: discord.Interaction, role: discord.Role):
     await interaction.response.send_message(f"✅ Auto Role gesetzt: {role.mention}", ephemeral=True)
 
 
-# Custom embeds
-@bot.tree.command(name="embed", description="Erstellt ein Dimension-SMP Embed.")
-@app_commands.describe(titel="Überschrift", text="Text des Embeds", channel="Ziel-Channel (optional)")
+# Embed builder: options for styling, links, images and up to 25 fields.
+@bot.tree.command(name="embed", description="Erstellt ein frei gestaltbares Dimension-SMP Embed.")
+@app_commands.describe(
+    titel="Überschrift des Embeds",
+    beschreibung="Haupttext des Embeds",
+    farbe="Hex-Farbe, zum Beispiel #2ECC71",
+    autor="Name über dem Embed",
+    footer="Kleiner Text am unteren Rand",
+    bild_url="Großes Bild (HTTP- oder HTTPS-Link)",
+    thumbnail_url="Kleines Vorschaubild (HTTP- oder HTTPS-Link)",
+    link="URL, auf die der Titel verweisen soll",
+    felder="Ein Feld pro Zeile im Format: Name | Inhalt"
+)
 async def embed_cmd(
     interaction: discord.Interaction,
     titel: str,
-    text: str,
-    channel: discord.TextChannel | None = None
+    beschreibung: str = "",
+    farbe: str = "#2ECC71",
+    autor: str | None = None,
+    footer: str | None = "DIMENSION SMP",
+    bild_url: str | None = None,
+    thumbnail_url: str | None = None,
+    link: str | None = None,
+    felder: str | None = None
 ):
     if not await admin_only(interaction):
         return
-    target = channel or interaction.channel
-    card = make_embed(f"✦ {titel}", text)
-    card.set_footer(text="DIMENSION SMP")
+
+    if not re.fullmatch(r"#?[0-9a-fA-F]{6}", farbe):
+        return await interaction.response.send_message(
+            "❌ Ungültige Farbe. Bitte nutze zum Beispiel **#2ECC71**.", ephemeral=True
+        )
+
+    for candidate in (bild_url, thumbnail_url, link):
+        if not valid_http_url(candidate):
+            return await interaction.response.send_message(
+                "❌ Bild- und Link-Adressen müssen mit http:// oder https:// beginnen.",
+                ephemeral=True
+            )
+
+    color_value = int(farbe.removeprefix("#"), 16)
+    card = discord.Embed(
+        title=titel[:256],
+        description=beschreibung[:4096] if beschreibung else None,
+        color=discord.Color(color_value),
+        url=link
+    )
+
+    if autor:
+        card.set_author(name=autor[:256])
+    if footer:
+        card.set_footer(text=footer[:2048])
+    if bild_url:
+        card.set_image(url=bild_url)
+    if thumbnail_url:
+        card.set_thumbnail(url=thumbnail_url)
+
+    if felder:
+        parsed_fields = []
+        for line in felder.splitlines():
+            if not line.strip():
+                continue
+            if "|" not in line:
+                return await interaction.response.send_message(
+                    f"❌ Diese Feld-Zeile ist ungültig: `{line[:80]}`. Nutze **Name | Inhalt**.",
+                    ephemeral=True
+                )
+            name, value = (part.strip() for part in line.split("|", 1))
+            if not name or not value:
+                return await interaction.response.send_message(
+                    "❌ Jedes Feld braucht einen Namen und einen Inhalt.", ephemeral=True
+                )
+            parsed_fields.append((name, value))
+        if len(parsed_fields) > 25:
+            return await interaction.response.send_message(
+                "❌ Ein Discord-Embed kann höchstens 25 Felder enthalten.", ephemeral=True
+            )
+        for name, value in parsed_fields:
+            if len(name) > 256 or len(value) > 1024:
+                return await interaction.response.send_message(
+                    "❌ Feldnamen dürfen höchstens 256 und Feldinhalte höchstens 1024 Zeichen haben.",
+                    ephemeral=True
+                )
+            card.add_field(name=name, value=value, inline=False)
+
+    if len(card) > 6000:
+        return await interaction.response.send_message(
+            "❌ Das Embed ist zu lang. Discord erlaubt insgesamt höchstens 6000 Zeichen.",
+            ephemeral=True
+        )
+
+    target = interaction.channel
     await target.send(embed=card)
-    await interaction.response.send_message(f"✅ Embed in {target.mention} gesendet.", ephemeral=True)
+    await interaction.response.send_message(
+        f"✅ Dein Embed wurde in {target.mention} gesendet.", ephemeral=True
+    )
 
 
-# Reaction Roles: command posts the message and binds the selected emoji to role
+# Reaction Roles
 @bot.tree.command(name="reactionrole", description="Erstellt eine Reaction-Role-Nachricht.")
 @app_commands.describe(text="Text über den Reaktionen", emoji="Emoji für die Rolle", role="Zu vergebende Rolle")
 async def reactionrole(
@@ -99,7 +185,7 @@ async def reactionrole(
 ):
     if not await admin_only(interaction):
         return
-    if role >= interaction.guild.me.top_role:
+    if not interaction.guild.me or role >= interaction.guild.me.top_role:
         return await interaction.response.send_message(
             "❌ Meine Bot-Rolle muss über der ausgewählten Rolle stehen.", ephemeral=True
         )
@@ -157,7 +243,7 @@ async def on_raw_reaction_remove(payload: discord.RawReactionActionEvent):
             pass
 
 
-# OK counter, based on the supplied OK-bot repository's core rules
+# OK Counter
 @bot.tree.command(name="okchannel", description="Legt den Channel für OK-Zählungen fest.")
 @app_commands.describe(channel="Channel, in dem OK gezählt wird")
 async def okchannel(interaction: discord.Interaction, channel: discord.TextChannel):
@@ -174,10 +260,12 @@ async def oktop(interaction: discord.Interaction):
         (interaction.guild_id,)
     ).fetchall()
     lines = [f"**{i}.** <@{uid}> — **{count:,} OKs**" for i, (uid, name, count) in enumerate(rows, 1)]
-    await interaction.response.send_message(embed=make_embed("👌 OK Bestenliste", "\n".join(lines) or "Noch keine OKs."))
+    await interaction.response.send_message(
+        embed=make_embed("👌 OK Bestenliste", "\n".join(lines) or "Noch keine OKs.")
+    )
 
 
-# Counting game
+# Counting
 @bot.tree.command(name="countchannel", description="Legt den Counting-Channel fest und startet bei 0.")
 @app_commands.describe(channel="Channel für das Zahlen-Spiel")
 async def countchannel(interaction: discord.Interaction, channel: discord.TextChannel):
@@ -190,7 +278,9 @@ async def countchannel(interaction: discord.Interaction, channel: discord.TextCh
         current_number=0, last_user_id=NULL
     """, (interaction.guild_id, channel.id))
     DB.commit()
-    await interaction.response.send_message(f"✅ Counting läuft in {channel.mention}. Startet mit **1**.", ephemeral=True)
+    await interaction.response.send_message(
+        f"✅ Counting läuft in {channel.mention}. Startet mit **1**.", ephemeral=True
+    )
 
 
 @bot.tree.command(name="count", description="Zeigt den aktuellen Counting-Stand.")
@@ -200,20 +290,12 @@ async def count_status(interaction: discord.Interaction):
         (interaction.guild_id,)
     ).fetchone()
     if not row:
-        return await interaction.response.send_message("Counting ist noch nicht eingerichtet.", ephemeral=True)
+        return await interaction.response.send_message(
+            "Counting ist noch nicht eingerichtet.", ephemeral=True
+        )
     await interaction.response.send_message(
         embed=make_embed("🔢 Counting", f"Aktueller Stand: **{row[0]}**\nChannel: <#{row[1]}>")
     )
-
-
-@bot.tree.command(name="counttop", description="Zeigt die Counting-Bestenliste.")
-async def counttop(interaction: discord.Interaction):
-    rows = DB.execute(
-        "SELECT user_id, current_score FROM count_scores WHERE guild_id=? ORDER BY current_score DESC LIMIT 10",
-        (interaction.guild_id,)
-    ).fetchall()
-    lines = [f"**{i}.** <@{uid}> — **{score}**" for i, (uid, score) in enumerate(rows, 1)]
-    await interaction.response.send_message(embed=make_embed("🏆 Counting Bestenliste", "\n".join(lines) or "Noch keine Punkte."))
 
 
 @bot.event
@@ -221,7 +303,7 @@ async def on_message(message: discord.Message):
     if message.author.bot or not message.guild:
         return
 
-    # OK Counter: only exact "ok", and no two consecutive OKs by the same person
+    # OK Counter: exact "ok", and no two consecutive OKs by the same person
     ok_channel = get_setting(message.guild.id, "ok_channel")
     if ok_channel and message.channel.id == int(ok_channel) and message.content.strip().casefold() == "ok":
         last = DB.execute(
@@ -247,19 +329,24 @@ async def on_message(message: discord.Message):
             except discord.HTTPException:
                 pass
 
-    # Counting: valid next integer, different person each turn
     state = DB.execute(
         "SELECT channel_id,current_number,last_user_id FROM count_state WHERE guild_id=?",
         (message.guild.id,)
     ).fetchone()
     if not state or message.channel.id != state[0]:
         return
+
+    # Non-numeric chat is ignored; incorrect numbers and consecutive turns reset the round.
     content = message.content.strip()
     if not re.fullmatch(r"\d+", content):
         return
+
     number = int(content)
     expected = state[1] + 1
-    if number == expected and message.author.id != state[2]:
+    same_player_twice = message.author.id == state[2]
+    wrong_number = number != expected
+
+    if not same_player_twice and not wrong_number:
         DB.execute(
             "UPDATE count_state SET current_number=?,last_user_id=? WHERE guild_id=?",
             (number, message.author.id, message.guild.id)
@@ -278,20 +365,34 @@ async def on_message(message: discord.Message):
             await message.add_reaction("✅")
         except discord.HTTPException:
             pass
-    else:
-        DB.execute(
-            "UPDATE count_state SET current_number=0,last_user_id=NULL WHERE guild_id=?",
-            (message.guild.id,)
-        )
-        DB.execute(
-            "UPDATE count_scores SET current_score=0 WHERE guild_id=?",
-            (message.guild.id,)
-        )
-        DB.commit()
-        try:
-            await message.add_reaction("❌")
-        except discord.HTTPException:
-            pass
+        return
+
+    # Reset on every counting mistake.
+    ruined_at = state[1]
+    DB.execute(
+        "UPDATE count_state SET current_number=0,last_user_id=NULL WHERE guild_id=?",
+        (message.guild.id,)
+    )
+    DB.execute(
+        "UPDATE count_scores SET current_score=0 WHERE guild_id=?",
+        (message.guild.id,)
+    )
+    DB.commit()
+
+    try:
+        await message.add_reaction("❌")
+    except discord.HTTPException:
+        pass
+
+    reason = (
+        "Du darfst nicht zweimal hintereinander zählen."
+        if same_player_twice
+        else f"Falsche Zahl! Erwartet wurde **{expected}**."
+    )
+    await message.channel.send(
+        f"💥 {message.author.mention} hat es bei **{ruined_at}** ruiniert! "
+        f"Die nächste Zahl ist **1**. {reason}"
+    )
 
 
 bot.run(TOKEN)
