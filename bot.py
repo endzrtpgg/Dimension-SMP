@@ -294,8 +294,19 @@ async def ticketadminadd(interaction: discord.Interaction, rolle: discord.Role):
         return await interaction.response.send_message("ℹ️ Diese Rolle hat bereits Ticket-Zugriff.", ephemeral=True)
     role_ids.append(rolle.id)
     set_ticket_staff_role_ids(interaction.guild_id, role_ids)
+    updated = 0
+    for channel in interaction.guild.text_channels:
+        if channel.topic and "ticket-owner=" in channel.topic:
+            await channel.set_permissions(
+                rolle,
+                view_channel=True,
+                send_messages=True,
+                read_message_history=True,
+                reason="Ticket-Teamrolle hinzugefügt"
+            )
+            updated += 1
     await interaction.response.send_message(
-        f"✅ {rolle.mention} hat jetzt Zugriff auf **alle neuen Tickets**.",
+        f"✅ {rolle.mention} hat jetzt Zugriff auf neue und {updated} bereits offene Tickets.",
         allowed_mentions=discord.AllowedMentions(roles=False)
     )
 
@@ -307,8 +318,17 @@ async def ticketadminremove(interaction: discord.Interaction, rolle: discord.Rol
         return
     role_ids = [role_id for role_id in get_ticket_staff_role_ids(interaction.guild_id) if role_id != rolle.id]
     set_ticket_staff_role_ids(interaction.guild_id, role_ids)
+    updated = 0
+    for channel in interaction.guild.text_channels:
+        if channel.topic and "ticket-owner=" in channel.topic:
+            await channel.set_permissions(
+                rolle,
+                overwrite=None,
+                reason="Ticket-Teamrolle entfernt"
+            )
+            updated += 1
     await interaction.response.send_message(
-        f"✅ {rolle.mention} wurde aus der Ticket-Teamliste entfernt. Der Zugriff auf bereits erstellte Tickets muss ggf. dort separat angepasst werden.",
+        f"✅ {rolle.mention} wurde aus dem Ticket-Team und aus {updated} offenen Tickets entfernt.",
         allowed_mentions=discord.AllowedMentions(roles=False)
     )
 
