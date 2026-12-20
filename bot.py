@@ -52,13 +52,68 @@ async def on_ready():
     print(f"Dimension SMP online als {bot.user}")
 
 
-# Ticket system: persistent category selector and close button.
+# Ticket system: private tickets, close/delete controls and multiple staff roles.
 TICKET_TYPES = {
     "support": ("Allgemeiner Support", "🛟"),
     "partner": ("Partnerschaft", "🤝"),
     "application": ("Bewerbung", "📝"),
     "other": ("Etwas anderes", "💬"),
 }
+
+
+def get_ticket_staff_role_ids(guild_id: int) -> list[int]:
+    raw = get_setting(guild_id, "ticket_staff_roles")
+    if raw:
+        result = []
+        for value in raw.split(","):
+            try:
+                result.append(int(value))
+            except ValueError:
+                continue
+        return result
+
+    # Migrate the original single-role setting automatically.
+    old_role = get_setting(guild_id, "ticket_staff_role")
+    if old_role:
+        try:
+            return [int(old_role)]
+        except ValueError:
+            pass
+    return []
+
+
+def set_ticket_staff_role_ids(guild_id: int, role_ids: list[int]):
+    set_setting(guild_id, "ticket_staff_roles", ",".join(str(role_id) for role_id in dict.fromkeys(role_ids)))
+
+
+def is_ticket_staff(member: discord.Member, guild_id: int) -> bool:
+    if member.guild_permissions.manage_channels or member.guild_permissions.administrator:
+        return True
+    allowed = set(get_ticket_staff_role_ids(guild_id))
+    return any(role.id in allowed for role in member.roles)
+
+
+class TicketClosedView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(
+        label="Ticket löschen",
+        style=discord.ButtonStyle.danger,
+        emoji="🗑️",
+        custom_id="dimension_smp:ticket_delete"
+    )
+    async def delete_ticket(self, interaction: discord.Interaction, button: discord.ui.Button):
+        channel = interaction.channel
+        if not isinstance(channel, discord.TextChannel) or not channel.topic or "ticket-owner=" not in channel.topic:
+            return await interaction.response.send_message("❌ Das ist kein erkanntes Ticket.", ephemeral=True)
+        if not isinstance(interaction.user, discord.Member) or not is_ticket_staff(interaction.user, interaction.guild_id):
+            return await interaction.response.send_message(
+                "❌ Nur das eingetragene Team oder Personen mit **Channels verwalten** dürfen Tickets löschen.",
+                ephemeral=True
+            )
+        await interaction.response.send_message("🗑️ Ticket wird gelöscht …", ephemeral=True)
+        await channel.delete(reason=f"Ticket gelöscht von {interaction.user}")
 
 
 class TicketCloseView(discord.ui.View):
@@ -74,14 +129,18 @@ class TicketCloseView(discord.ui.View):
     async def close_ticket(self, interaction: discord.Interaction, button: discord.ui.Button):
         channel = interaction.channel
         if not isinstance(channel, discord.TextChannel) or not channel.topic or "ticket-owner=" not in channel.topic:
-            return await interaction.response.send_message(
-                "❌ Das ist kein erkanntes Ticket.", ephemeral=True
-            )
+            return await interaction.response.send_message("❌ Das ist kein erkanntes Ticket.", ephemeral=True)
 
-        owner_id = int(channel.topic.split("ticket-owner=", 1)[1].split()[0])
-        if interaction.user.id != owner_id and not interaction.user.guild_permissions.manage_channels:
+        try:
+            owner_id = int(channel.topic.split("ticket-owner=", 1)[1].split()[0])
+        except (ValueError, IndexError):
+            return await interaction.response.send_message("❌ Ticket-Besitzer konnte nicht erkannt werden.", ephemeral=True)
+
+        if interaction.user.id != owner_id and (
+            not isinstance(interaction.user, discord.Member) or not is_ticket_staff(interaction.user, interaction.guild_id)
+        ):
             return await interaction.response.send_message(
-                "❌ Nur die Person, die das Ticket erstellt hat, oder das Team darf es schließen.",
+                "❌ Nur der Ticket-Ersteller oder das Team darf dieses Ticket schließen.",
                 ephemeral=True
             )
 
@@ -94,8 +153,12 @@ class TicketCloseView(discord.ui.View):
                 read_message_history=True,
                 reason="Ticket geschlossen"
             )
-        await interaction.response.send_message("🔒 Dieses Ticket wurde geschlossen.")
-        await channel.send("🔒 Ticket geschlossen. Das Team kann den Channel bei Bedarf löschen.")
+
+        # Replace the original button message instead of sending duplicate close notices.
+        await interaction.response.edit_message(
+            content="🔒 **Dieses Ticket wurde geschlossen.** Das Team kann es jetzt löschen.",
+            view=TicketClosedView()
+        )
 
 
 class TicketTypeSelect(discord.ui.Select):
@@ -124,7 +187,7 @@ class TicketTypeSelect(discord.ui.Select):
         )
         if existing:
             return await interaction.response.send_message(
-                f"Du hast bereits ein offenes Ticket: {existing.mention}", ephemeral=True
+                f"Du hast bereits ein Ticket: {existing.mention}", ephemeral=True
             )
 
         key = self.values[0]
@@ -141,11 +204,13 @@ class TicketTypeSelect(discord.ui.Select):
                 view_channel=True, send_messages=True, read_message_history=True, manage_channels=True
             )
 
-        staff_role_id = get_setting(guild.id, "ticket_staff_role")
-        if staff_role_id:
-            staff_role = guild.get_role(int(staff_role_id))
-            if staff_role:
-                overwrites[staff_role] = discord.PermissionOverwrite(
+        staff_role_ids = get_ticket_staff_role_ids(guild.id)
+        staff_roles = []
+        for role_id in staff_role_ids:
+            role = guild.get_role(role_id)
+            if role:
+                staff_roles.append(role)
+                overwrites[role] = discord.PermissionOverwrite(
                     view_channel=True, send_messages=True, read_message_history=True
                 )
 
@@ -176,11 +241,12 @@ class TicketTypeSelect(discord.ui.Select):
             ),
             color=discord.Color.from_rgb(145, 70, 255)
         )
+        staff_mentions = " ".join(role.mention for role in staff_roles)
         await channel.send(
-            content=f"{interaction.user.mention}" + (f" <@&{staff_role_id}>" if staff_role_id else ""),
+            content=interaction.user.mention + (f" {staff_mentions}" if staff_mentions else ""),
             embed=ticket_embed,
             view=TicketCloseView(),
-            allowed_mentions=discord.AllowedMentions(users=True, roles=bool(staff_role_id))
+            allowed_mentions=discord.AllowedMentions(users=True, roles=True)
         )
         await interaction.response.send_message(
             f"✅ Dein Ticket wurde erstellt: {channel.mention}", ephemeral=True
@@ -194,14 +260,12 @@ class TicketPanelView(discord.ui.View):
 
 
 @bot.tree.command(name="ticketsetup", description="Sendet das Ticket-Panel mit vier Ticket-Kategorien.")
-@app_commands.describe(
-    staff_rolle="Optionale Teamrolle, die alle Tickets sehen und beantworten darf."
-)
+@app_commands.describe(staff_rolle="Optionale erste Teamrolle, die Tickets sehen und beantworten darf.")
 async def ticketsetup(interaction: discord.Interaction, staff_rolle: discord.Role | None = None):
     if not await admin_only(interaction):
         return
     if staff_rolle:
-        set_setting(interaction.guild_id, "ticket_staff_role", staff_rolle.id)
+        set_ticket_staff_role_ids(interaction.guild_id, [staff_rolle.id])
 
     panel = discord.Embed(
         title="🎫 DIMENSION SMP | TICKETS",
@@ -218,6 +282,53 @@ async def ticketsetup(interaction: discord.Interaction, staff_rolle: discord.Rol
     panel.set_footer(text="DIMENSION SMP • Support")
     await interaction.channel.send(embed=panel, view=TicketPanelView())
     await interaction.response.send_message("✅ Ticket-Panel wurde gesendet.", ephemeral=True)
+
+
+@bot.tree.command(name="ticketadminadd", description="Fügt eine weitere Teamrolle zu den Tickets hinzu.")
+@app_commands.describe(rolle="Zusätzliche Rolle, die alle Tickets sehen und verwalten darf.")
+async def ticketadminadd(interaction: discord.Interaction, rolle: discord.Role):
+    if not await admin_only(interaction):
+        return
+    role_ids = get_ticket_staff_role_ids(interaction.guild_id)
+    if rolle.id in role_ids:
+        return await interaction.response.send_message("ℹ️ Diese Rolle hat bereits Ticket-Zugriff.", ephemeral=True)
+    role_ids.append(rolle.id)
+    set_ticket_staff_role_ids(interaction.guild_id, role_ids)
+    await interaction.response.send_message(
+        f"✅ {rolle.mention} hat jetzt Zugriff auf **alle neuen Tickets**.",
+        allowed_mentions=discord.AllowedMentions(roles=False)
+    )
+
+
+@bot.tree.command(name="ticketadminremove", description="Entfernt eine Teamrolle aus dem Ticket-System.")
+@app_commands.describe(rolle="Teamrolle, deren Ticket-Zugriff entfernt werden soll.")
+async def ticketadminremove(interaction: discord.Interaction, rolle: discord.Role):
+    if not await admin_only(interaction):
+        return
+    role_ids = [role_id for role_id in get_ticket_staff_role_ids(interaction.guild_id) if role_id != rolle.id]
+    set_ticket_staff_role_ids(interaction.guild_id, role_ids)
+    await interaction.response.send_message(
+        f"✅ {rolle.mention} wurde aus der Ticket-Teamliste entfernt. Der Zugriff auf bereits erstellte Tickets muss ggf. dort separat angepasst werden.",
+        allowed_mentions=discord.AllowedMentions(roles=False)
+    )
+
+
+@bot.tree.command(name="ticketadminlist", description="Zeigt alle Rollen mit Ticket-Zugriff.")
+async def ticketadminlist(interaction: discord.Interaction):
+    if not await admin_only(interaction):
+        return
+    roles = [
+        interaction.guild.get_role(role_id)
+        for role_id in get_ticket_staff_role_ids(interaction.guild_id)
+    ]
+    roles = [role for role in roles if role]
+    description = "\n".join(role.mention for role in roles) or "Noch keine Teamrollen eingetragen."
+    panel = discord.Embed(
+        title="🛡️ Ticket-Team",
+        description=description,
+        color=discord.Color.from_rgb(145, 70, 255)
+    )
+    await interaction.response.send_message(embed=panel, ephemeral=True)
 
 
 # Auto Role
