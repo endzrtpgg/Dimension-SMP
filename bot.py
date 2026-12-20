@@ -368,7 +368,7 @@ async def on_message(message: discord.Message):
         return
 
     # Reset on every counting mistake.
-    ruined_at = state[1]
+    ruined_at = number
     DB.execute(
         "UPDATE count_state SET current_number=0,last_user_id=NULL WHERE guild_id=?",
         (message.guild.id,)
