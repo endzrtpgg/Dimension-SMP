@@ -193,34 +193,70 @@ async def embed_cmd(
     )
 
 
-# Reaction Roles
-@bot.tree.command(name="reactionrole", description="Erstellt eine Reaction-Role-Nachricht.")
-@app_commands.describe(text="Text über den Reaktionen", emoji="Emoji für die Rolle", role="Zu vergebende Rolle")
+# Reaction Roles: attach a role reaction to an existing message by message link or ID.
+@bot.tree.command(name="reactionrole", description="Verknüpft eine Rolle mit einer bereits vorhandenen Nachricht.")
+@app_commands.describe(
+    nachricht="Link zur vorhandenen Discord-Nachricht oder ihre Nachrichten-ID",
+    emoji="Emoji, auf das reagiert werden soll",
+    role="Rolle, die bei der Reaktion vergeben wird"
+)
 async def reactionrole(
     interaction: discord.Interaction,
-    text: str,
+    nachricht: str,
     emoji: str,
     role: discord.Role
 ):
     if not await admin_only(interaction):
         return
+
     if not interaction.guild.me or role >= interaction.guild.me.top_role:
         return await interaction.response.send_message(
             "❌ Meine Bot-Rolle muss über der ausgewählten Rolle stehen.", ephemeral=True
         )
-    card = make_embed("🎭 Rollen-Auswahl", text + f"\n\n{emoji}  {role.mention}")
-    message = await interaction.channel.send(embed=card)
+
+    match = re.search(r"(?:/channels/\d+/\d+/)?(\d{15,25})/?$", nachricht.strip())
+    if not match:
+        return await interaction.response.send_message(
+            "❌ Bitte sende einen gültigen Nachrichtenlink oder eine Nachrichten-ID.",
+            ephemeral=True
+        )
+
+    message_id = int(match.group(1))
     try:
-        await message.add_reaction(emoji)
+        target_message = await interaction.channel.fetch_message(message_id)
+    except discord.NotFound:
+        return await interaction.response.send_message(
+            "❌ Diese Nachricht wurde in diesem Channel nicht gefunden.",
+            ephemeral=True
+        )
+    except discord.Forbidden:
+        return await interaction.response.send_message(
+            "❌ Ich kann die Nachricht nicht lesen. Prüfe meine Channel-Berechtigungen.",
+            ephemeral=True
+        )
+    except discord.HTTPException:
+        return await interaction.response.send_message(
+            "❌ Die Nachricht konnte gerade nicht geladen werden. Bitte versuche es erneut.",
+            ephemeral=True
+        )
+
+    try:
+        await target_message.add_reaction(emoji)
     except (discord.HTTPException, discord.InvalidArgument):
-        await message.delete()
-        return await interaction.response.send_message("❌ Dieses Emoji kann ich nicht verwenden.", ephemeral=True)
+        return await interaction.response.send_message(
+            "❌ Dieses Emoji kann ich nicht verwenden. Prüfe das Emoji und meine Rechte.",
+            ephemeral=True
+        )
+
     DB.execute(
         "INSERT OR REPLACE INTO reaction_roles(guild_id, channel_id, message_id, emoji, role_id) VALUES(?,?,?,?,?)",
-        (interaction.guild_id, interaction.channel_id, message.id, emoji, role.id)
+        (interaction.guild_id, target_message.channel.id, target_message.id, emoji, role.id)
     )
     DB.commit()
-    await interaction.response.send_message("✅ Reaction Role erstellt.", ephemeral=True)
+    await interaction.response.send_message(
+        f"✅ Reaction Role hinzugefügt! Reaktion {emoji} auf [dieser Nachricht]({target_message.jump_url}) vergibt {role.mention}.",
+        ephemeral=True
+    )
 
 
 @bot.event
