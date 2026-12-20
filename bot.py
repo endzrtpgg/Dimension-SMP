@@ -704,6 +704,127 @@ async def oktop(interaction: discord.Interaction):
     await interaction.response.send_message(embed=leaderboard)
 
 
+# Temporary voice rooms: join a configured generator channel to create a private-sized room.
+VOICE_GENERATORS = {
+    "duo": ("voice_duo", 2),
+    "trio": ("voice_trio", 3),
+    "squad": ("voice_squad", 4),
+}
+
+
+@bot.tree.command(name="voicesetup", description="Legt die Duo-, Trio- und Squad-Erstellungskanäle fest.")
+@app_commands.describe(
+    duo="Generator-Voice-Channel für Duo (Limit 2)",
+    trio="Generator-Voice-Channel für Trio (Limit 3)",
+    squad="Generator-Voice-Channel für Squad (Limit 4)"
+)
+async def voicesetup(
+    interaction: discord.Interaction,
+    duo: discord.VoiceChannel,
+    trio: discord.VoiceChannel,
+    squad: discord.VoiceChannel
+):
+    if not await admin_only(interaction):
+        return
+    if len({duo.id, trio.id, squad.id}) != 3:
+        return await interaction.response.send_message(
+            "❌ Bitte verwende drei unterschiedliche Generator-Channels.", ephemeral=True
+        )
+
+    set_setting(interaction.guild_id, "voice_duo", duo.id)
+    set_setting(interaction.guild_id, "voice_trio", trio.id)
+    set_setting(interaction.guild_id, "voice_squad", squad.id)
+    await interaction.response.send_message(
+        "✅ Voice-Generatoren eingerichtet:\n"
+        f"👥 Duo: {duo.mention} → maximal **2** Personen\n"
+        f"👥 Trio: {trio.mention} → maximal **3** Personen\n"
+        f"🎮 Squad: {squad.mention} → maximal **4** Personen",
+        ephemeral=True
+    )
+
+
+@bot.tree.command(name="voiceremove", description="Entfernt die automatische Voice-Channel-Erstellung.")
+async def voiceremove(interaction: discord.Interaction):
+    if not await admin_only(interaction):
+        return
+    for setting_name, _limit in VOICE_GENERATORS.values():
+        DB.execute(
+            "DELETE FROM settings WHERE guild_id=? AND name=?",
+            (interaction.guild_id, setting_name)
+        )
+    DB.commit()
+    await interaction.response.send_message(
+        "✅ Die Voice-Generatoren wurden deaktiviert. Bereits erstellte Räume bleiben bestehen.",
+        ephemeral=True
+    )
+
+
+@bot.event
+async def on_voice_state_update(
+    member: discord.Member,
+    before: discord.VoiceState,
+    after: discord.VoiceState
+):
+    if member.bot:
+        return
+
+    guild = member.guild
+
+    # Delete a generated room when its last member leaves.
+    if before.channel and get_setting(guild.id, f"tempvoice_{before.channel.id}") == "1":
+        old_channel = before.channel
+        if len(old_channel.members) == 0:
+            try:
+                await old_channel.delete(reason="Temporärer Voice-Channel ist leer")
+            except discord.HTTPException:
+                pass
+            DB.execute(
+                "DELETE FROM settings WHERE guild_id=? AND name=?",
+                (guild.id, f"tempvoice_{old_channel.id}")
+            )
+            DB.commit()
+
+    if after.channel is None:
+        return
+
+    # Find which configured generator channel was joined.
+    generator_limit = None
+    for setting_name, limit in VOICE_GENERATORS.values():
+        configured_id = get_setting(guild.id, setting_name)
+        if configured_id and after.channel.id == int(configured_id):
+            generator_limit = limit
+            break
+
+    if generator_limit is None:
+        return
+
+    generator = after.channel
+    try:
+        room = await guild.create_voice_channel(
+            name=generator.name,
+            category=generator.category,
+            user_limit=generator_limit,
+            overwrites=generator.overwrites,
+            reason=f"Temporärer Voice-Channel für {member}"
+        )
+        set_setting(guild.id, f"tempvoice_{room.id}", "1")
+        await member.move_to(room, reason="Temporären Voice-Channel erstellt")
+    except discord.Forbidden:
+        # The bot needs Manage Channels and Move Members.
+        try:
+            if "room" in locals():
+                await room.delete(reason="Voice-Setup fehlgeschlagen")
+                DB.execute(
+                    "DELETE FROM settings WHERE guild_id=? AND name=?",
+                    (guild.id, f"tempvoice_{room.id}")
+                )
+                DB.commit()
+        except discord.HTTPException:
+            pass
+    except discord.HTTPException:
+        pass
+
+
 # Counting
 @bot.tree.command(name="countchannel", description="Legt den Counting-Channel fest und startet bei 0.")
 @app_commands.describe(channel="Channel für das Zahlen-Spiel")
