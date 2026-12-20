@@ -284,30 +284,63 @@ async def ticketsetup(interaction: discord.Interaction, staff_rolle: discord.Rol
     await interaction.response.send_message("✅ Ticket-Panel wurde gesendet.", ephemeral=True)
 
 
-@bot.tree.command(name="ticketadminadd", description="Fügt eine weitere Teamrolle zu den Tickets hinzu.")
-@app_commands.describe(rolle="Zusätzliche Rolle, die alle Tickets sehen und verwalten darf.")
-async def ticketadminadd(interaction: discord.Interaction, rolle: discord.Role):
+@bot.tree.command(name="ticketadminadd", description="Fügt bis zu fünf Supporter-Rollen gleichzeitig hinzu.")
+@app_commands.describe(
+    rolle1="Erste Supporter-Rolle",
+    rolle2="Zweite Supporter-Rolle (optional)",
+    rolle3="Dritte Supporter-Rolle (optional)",
+    rolle4="Vierte Supporter-Rolle (optional)",
+    rolle5="Fünfte Supporter-Rolle (optional)"
+)
+async def ticketadminadd(
+    interaction: discord.Interaction,
+    rolle1: discord.Role,
+    rolle2: discord.Role | None = None,
+    rolle3: discord.Role | None = None,
+    rolle4: discord.Role | None = None,
+    rolle5: discord.Role | None = None
+):
     if not await admin_only(interaction):
         return
+
+    selected_roles = [role for role in (rolle1, rolle2, rolle3, rolle4, rolle5) if role is not None]
     role_ids = get_ticket_staff_role_ids(interaction.guild_id)
-    if rolle.id in role_ids:
-        return await interaction.response.send_message("ℹ️ Diese Rolle hat bereits Ticket-Zugriff.", ephemeral=True)
-    role_ids.append(rolle.id)
+    added_roles = []
+    already_added = []
+
+    for role in selected_roles:
+        if role.id in role_ids:
+            already_added.append(role)
+            continue
+        role_ids.append(role.id)
+        added_roles.append(role)
+
     set_ticket_staff_role_ids(interaction.guild_id, role_ids)
-    updated = 0
+
+    updated_channels = 0
     for channel in interaction.guild.text_channels:
         if channel.topic and "ticket-owner=" in channel.topic:
-            await channel.set_permissions(
-                rolle,
-                view_channel=True,
-                send_messages=True,
-                read_message_history=True,
-                reason="Ticket-Teamrolle hinzugefügt"
-            )
-            updated += 1
+            for role in added_roles:
+                await channel.set_permissions(
+                    role,
+                    view_channel=True,
+                    send_messages=True,
+                    read_message_history=True,
+                    reason="Ticket-Supporterrolle hinzugefügt"
+                )
+            if added_roles:
+                updated_channels += 1
+
+    lines = []
+    if added_roles:
+        lines.append("✅ **Hinzugefügt:** " + ", ".join(role.mention for role in added_roles))
+        lines.append(f"Diese Rollen sehen neue Tickets und {updated_channels} bereits offene Tickets.")
+    if already_added:
+        lines.append("ℹ️ **War bereits eingetragen:** " + ", ".join(role.mention for role in already_added))
+
     await interaction.response.send_message(
-        f"✅ {rolle.mention} hat jetzt Zugriff auf neue und {updated} bereits offene Tickets.",
-        allowed_mentions=discord.AllowedMentions(roles=False)
+        "\n".join(lines) or "Es wurden keine Rollen ausgewählt.",
+        allowed_mentions=discord.AllowedMentions.none()
     )
 
 
