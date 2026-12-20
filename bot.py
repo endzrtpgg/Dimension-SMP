@@ -333,6 +333,13 @@ async def on_message(message: discord.Message):
                 await message.add_reaction("❌")
             except discord.HTTPException:
                 pass
+            try:
+                await message.author.send("❌ Du musst auf ein anderes OK warten!")
+            except discord.Forbidden:
+                # DMs may be disabled by the member; keep the channel reaction as fallback.
+                pass
+            except discord.HTTPException:
+                pass
         else:
             DB.execute("""
                 INSERT INTO ok_scores(guild_id,user_id,username,count) VALUES(?,?,?,1)
