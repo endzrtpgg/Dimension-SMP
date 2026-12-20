@@ -19,6 +19,8 @@ intents.message_content = True
 
 class DimensionBot(commands.Bot):
     async def setup_hook(self):
+        self.add_view(TicketPanelView())
+        self.add_view(TicketCloseView())
         await self.tree.sync()
 
 
@@ -48,6 +50,174 @@ async def admin_only(interaction: discord.Interaction) -> bool:
 @bot.event
 async def on_ready():
     print(f"Dimension SMP online als {bot.user}")
+
+
+# Ticket system: persistent category selector and close button.
+TICKET_TYPES = {
+    "support": ("Allgemeiner Support", "🛟"),
+    "partner": ("Partnerschaft", "🤝"),
+    "application": ("Bewerbung", "📝"),
+    "other": ("Etwas anderes", "💬"),
+}
+
+
+class TicketCloseView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(
+        label="Ticket schließen",
+        style=discord.ButtonStyle.danger,
+        emoji="🔒",
+        custom_id="dimension_smp:ticket_close"
+    )
+    async def close_ticket(self, interaction: discord.Interaction, button: discord.ui.Button):
+        channel = interaction.channel
+        if not isinstance(channel, discord.TextChannel) or not channel.topic or "ticket-owner=" not in channel.topic:
+            return await interaction.response.send_message(
+                "❌ Das ist kein erkanntes Ticket.", ephemeral=True
+            )
+
+        owner_id = int(channel.topic.split("ticket-owner=", 1)[1].split()[0])
+        if interaction.user.id != owner_id and not interaction.user.guild_permissions.manage_channels:
+            return await interaction.response.send_message(
+                "❌ Nur die Person, die das Ticket erstellt hat, oder das Team darf es schließen.",
+                ephemeral=True
+            )
+
+        owner = interaction.guild.get_member(owner_id)
+        if owner:
+            await channel.set_permissions(
+                owner,
+                view_channel=True,
+                send_messages=False,
+                read_message_history=True,
+                reason="Ticket geschlossen"
+            )
+        await interaction.response.send_message("🔒 Dieses Ticket wurde geschlossen.")
+        await channel.send("🔒 Ticket geschlossen. Das Team kann den Channel bei Bedarf löschen.")
+
+
+class TicketTypeSelect(discord.ui.Select):
+    def __init__(self):
+        options = [
+            discord.SelectOption(label=label, value=value, emoji=emoji, description=f"Ticket: {label}")
+            for value, (label, emoji) in TICKET_TYPES.items()
+        ]
+        super().__init__(
+            placeholder="Wähle aus, wofür du ein Ticket erstellen möchtest …",
+            min_values=1,
+            max_values=1,
+            options=options,
+            custom_id="dimension_smp:ticket_type"
+        )
+
+    async def callback(self, interaction: discord.Interaction):
+        guild = interaction.guild
+        if guild is None:
+            return await interaction.response.send_message("❌ Das geht nur auf einem Server.", ephemeral=True)
+
+        existing = next(
+            (channel for channel in guild.text_channels
+             if channel.topic and f"ticket-owner={interaction.user.id}" in channel.topic),
+            None
+        )
+        if existing:
+            return await interaction.response.send_message(
+                f"Du hast bereits ein offenes Ticket: {existing.mention}", ephemeral=True
+            )
+
+        key = self.values[0]
+        label, emoji = TICKET_TYPES[key]
+        safe_name = re.sub(r"[^a-z0-9-]", "-", interaction.user.name.lower()).strip("-")[:18] or "mitglied"
+        overwrites = {
+            guild.default_role: discord.PermissionOverwrite(view_channel=False),
+            interaction.user: discord.PermissionOverwrite(
+                view_channel=True, send_messages=True, read_message_history=True, attach_files=True
+            ),
+        }
+        if guild.me:
+            overwrites[guild.me] = discord.PermissionOverwrite(
+                view_channel=True, send_messages=True, read_message_history=True, manage_channels=True
+            )
+
+        staff_role_id = get_setting(guild.id, "ticket_staff_role")
+        if staff_role_id:
+            staff_role = guild.get_role(int(staff_role_id))
+            if staff_role:
+                overwrites[staff_role] = discord.PermissionOverwrite(
+                    view_channel=True, send_messages=True, read_message_history=True
+                )
+
+        try:
+            channel = await guild.create_text_channel(
+                name=f"ticket-{safe_name}",
+                topic=f"Dimension SMP | {label} | ticket-owner={interaction.user.id}",
+                overwrites=overwrites,
+                category=interaction.channel.category if isinstance(interaction.channel, discord.TextChannel) else None,
+                reason=f"Ticket von {interaction.user} ({label})"
+            )
+        except discord.Forbidden:
+            return await interaction.response.send_message(
+                "❌ Ich darf keine Ticket-Channels erstellen. Gib mir **Channels verwalten**.",
+                ephemeral=True
+            )
+        except discord.HTTPException:
+            return await interaction.response.send_message(
+                "❌ Der Ticket-Channel konnte nicht erstellt werden. Bitte versuche es erneut.",
+                ephemeral=True
+            )
+
+        ticket_embed = discord.Embed(
+            title=f"{emoji} {label}",
+            description=(
+                f"Hallo {interaction.user.mention}!\n"
+                "Beschreibe dein Anliegen bitte hier. Ein Teammitglied wird sich darum kümmern."
+            ),
+            color=discord.Color.from_rgb(145, 70, 255)
+        )
+        await channel.send(
+            content=f"{interaction.user.mention}" + (f" <@&{staff_role_id}>" if staff_role_id else ""),
+            embed=ticket_embed,
+            view=TicketCloseView(),
+            allowed_mentions=discord.AllowedMentions(users=True, roles=bool(staff_role_id))
+        )
+        await interaction.response.send_message(
+            f"✅ Dein Ticket wurde erstellt: {channel.mention}", ephemeral=True
+        )
+
+
+class TicketPanelView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=None)
+        self.add_item(TicketTypeSelect())
+
+
+@bot.tree.command(name="ticketsetup", description="Sendet das Ticket-Panel mit vier Ticket-Kategorien.")
+@app_commands.describe(
+    staff_rolle="Optionale Teamrolle, die alle Tickets sehen und beantworten darf."
+)
+async def ticketsetup(interaction: discord.Interaction, staff_rolle: discord.Role | None = None):
+    if not await admin_only(interaction):
+        return
+    if staff_rolle:
+        set_setting(interaction.guild_id, "ticket_staff_role", staff_rolle.id)
+
+    panel = discord.Embed(
+        title="🎫 DIMENSION SMP | TICKETS",
+        description=(
+            "Du brauchst Hilfe oder möchtest etwas mit dem Team klären?\n"
+            "Wähle unten den passenden Bereich aus, um ein privates Ticket zu erstellen.\n\n"
+            "🛟 **Allgemeiner Support**\n"
+            "🤝 **Partnerschaft**\n"
+            "📝 **Bewerbung**\n"
+            "💬 **Etwas anderes**"
+        ),
+        color=discord.Color.from_rgb(145, 70, 255)
+    )
+    panel.set_footer(text="DIMENSION SMP • Support")
+    await interaction.channel.send(embed=panel, view=TicketPanelView())
+    await interaction.response.send_message("✅ Ticket-Panel wurde gesendet.", ephemeral=True)
 
 
 # Auto Role
