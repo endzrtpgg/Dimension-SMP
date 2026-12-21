@@ -49,7 +49,7 @@ async def admin_only(interaction: discord.Interaction) -> bool:
 
 @bot.event
 async def on_ready():
-    print(f"Dimension SMP online als {bot.user}")
+    print(f"Wrath SMP online als {bot.user}")
 
 
 # Ticket system: private tickets, close/delete controls and multiple staff roles.
@@ -234,7 +234,7 @@ class TicketTypeSelect(discord.ui.Select):
         try:
             channel = await guild.create_text_channel(
                 name=f"ticket-{safe_name}",
-                topic=f"Dimension SMP | {label} | ticket-owner={interaction.user.id}",
+                topic=f"Wrath SMP | {label} | ticket-owner={interaction.user.id}",
                 overwrites=overwrites,
                 category=interaction.channel.category if isinstance(interaction.channel, discord.TextChannel) else None,
                 reason=f"Ticket von {interaction.user} ({label})"
@@ -285,7 +285,7 @@ async def ticketsetup(interaction: discord.Interaction, staff_rolle: discord.Rol
         set_ticket_staff_role_ids(interaction.guild_id, [staff_rolle.id])
 
     panel = discord.Embed(
-        title="🎫 DIMENSION SMP | TICKETS",
+        title="🎫 WRATH SMP | TICKETS",
         description=(
             "Du brauchst Hilfe oder möchtest etwas mit dem Team klären?\n"
             "Wähle unten den passenden Bereich aus, um ein privates Ticket zu erstellen.\n\n"
@@ -296,7 +296,7 @@ async def ticketsetup(interaction: discord.Interaction, staff_rolle: discord.Rol
         ),
         color=discord.Color.from_rgb(145, 70, 255)
     )
-    panel.set_footer(text="DIMENSION SMP • Support")
+    panel.set_footer(text="WRATH SMP • Support")
     await interaction.channel.send(embed=panel, view=TicketPanelView())
     await interaction.response.send_message("✅ Ticket-Panel wurde gesendet.", ephemeral=True)
 
@@ -409,7 +409,7 @@ async def on_member_join(member: discord.Member):
         role = member.guild.get_role(int(raw_role))
         if role and member.guild.me and role < member.guild.me.top_role:
             try:
-                await member.add_roles(role, reason="Dimension SMP Auto Role")
+                await member.add_roles(role, reason="Wrath SMP Auto Role")
             except discord.Forbidden:
                 print("Auto Role fehlgeschlagen: Rollenrechte oder Rollenhierarchie prüfen.")
 
@@ -450,7 +450,7 @@ async def embed_cmd(
     farbe: str = "#2ECC71",
     autor: str | None = None,
     autor_icon_url: str | None = None,
-    footer: str | None = "DIMENSION SMP",
+    footer: str | None = "WRATH SMP",
     footer_logo_url: str | None = None,
     bild_url: str | None = None,
     thumbnail_url: str | None = None,
@@ -541,6 +541,157 @@ async def embed_cmd(
     await interaction.response.send_message(
         f"✅ Dein Embed wurde in {interaction.channel.mention} gesendet.",
         ephemeral=True
+    )
+
+
+# Edit an existing embed message sent by this bot.
+@bot.tree.command(name="embededit", description="Bearbeitet ein bereits gesendetes Wrath-SMP-Embed.")
+@app_commands.describe(
+    kanal="Textkanal, in dem sich die Embed-Nachricht befindet",
+    nachrichten_id="ID der Nachricht, die bearbeitet werden soll",
+    titel="Neue Überschrift",
+    beschreibung="Neuer Embed-Text mit Discord-Markdown",
+    farbe="Neue Farbe des linken Streifens, z. B. #9146FF",
+    autor="Neuer Autorname (leer lassen, um keinen Autor anzuzeigen)",
+    autor_icon_url="URL für das Autor-Icon",
+    footer="Neuer Footer-Text",
+    footer_logo_url="URL für das Footer-Logo",
+    bild_url="URL für das große Bild",
+    thumbnail_url="URL für das kleine Bild oben rechts",
+    link="URL hinter dem Embed-Titel",
+    felder="Ein Feld pro Zeile: Name | Inhalt",
+    ping_text="Neue Nachricht außerhalb des Embeds; leer lassen, um den bisherigen Text beizubehalten"
+)
+async def embededit(
+    interaction: discord.Interaction,
+    kanal: discord.TextChannel,
+    nachrichten_id: str,
+    titel: str,
+    beschreibung: str = "",
+    farbe: str = "#9146FF",
+    autor: str | None = None,
+    autor_icon_url: str | None = None,
+    footer: str | None = "WRATH SMP",
+    footer_logo_url: str | None = None,
+    bild_url: str | None = None,
+    thumbnail_url: str | None = None,
+    link: str | None = None,
+    felder: str | None = None,
+    ping_text: str | None = None
+):
+    if not await admin_only(interaction):
+        return
+
+    try:
+        message_id = int(nachrichten_id)
+    except ValueError:
+        return await interaction.response.send_message(
+            "❌ Die Nachrichten-ID muss eine gültige Zahl sein.", ephemeral=True
+        )
+
+    try:
+        message = await kanal.fetch_message(message_id)
+    except discord.NotFound:
+        return await interaction.response.send_message(
+            "❌ In diesem Kanal wurde keine Nachricht mit dieser ID gefunden.", ephemeral=True
+        )
+    except discord.Forbidden:
+        return await interaction.response.send_message(
+            "❌ Ich kann die Nachricht in diesem Kanal nicht lesen. Prüfe meine Kanalrechte.",
+            ephemeral=True
+        )
+    except discord.HTTPException:
+        return await interaction.response.send_message(
+            "❌ Die Nachricht konnte gerade nicht geladen werden.", ephemeral=True
+        )
+
+    if message.author.id != bot.user.id:
+        return await interaction.response.send_message(
+            "❌ Ich kann nur Nachrichten bearbeiten, die **Wrath SMP selbst** gesendet hat.",
+            ephemeral=True
+        )
+    if not message.embeds:
+        return await interaction.response.send_message(
+            "❌ Diese Nachricht enthält kein Embed.", ephemeral=True
+        )
+
+    if not re.fullmatch(r"#?[0-9a-fA-F]{6}", farbe):
+        return await interaction.response.send_message(
+            "❌ Ungültige Farbe. Bitte nutze einen Hex-Code wie **#9146FF**.",
+            ephemeral=True
+        )
+
+    for candidate in (autor_icon_url, footer_logo_url, bild_url, thumbnail_url, link):
+        if not valid_http_url(candidate):
+            return await interaction.response.send_message(
+                "❌ Bild- und Link-Adressen müssen mit http:// oder https:// beginnen.",
+                ephemeral=True
+            )
+
+    if ping_text is not None and len(ping_text) > 2000:
+        return await interaction.response.send_message(
+            "❌ Der Ping-Text darf höchstens 2000 Zeichen lang sein.", ephemeral=True
+        )
+
+    card = discord.Embed(
+        title=titel[:256],
+        description=beschreibung[:4096] if beschreibung else None,
+        color=discord.Color(int(farbe.removeprefix("#"), 16)),
+        url=link
+    )
+    if autor:
+        card.set_author(name=autor[:256], icon_url=autor_icon_url)
+    if footer or footer_logo_url:
+        card.set_footer(text=(footer or "")[:2048], icon_url=footer_logo_url)
+    if bild_url:
+        card.set_image(url=bild_url)
+    if thumbnail_url:
+        card.set_thumbnail(url=thumbnail_url)
+
+    if felder:
+        parsed_fields = []
+        for line in felder.splitlines():
+            if not line.strip():
+                continue
+            if "|" not in line:
+                return await interaction.response.send_message(
+                    f"❌ Ungültige Feld-Zeile: `{line[:80]}`. Nutze **Name | Inhalt**.",
+                    ephemeral=True
+                )
+            name, value = (part.strip() for part in line.split("|", 1))
+            if not name or not value or len(name) > 256 or len(value) > 1024:
+                return await interaction.response.send_message(
+                    "❌ Prüfe die Feldnamen und Inhalte (max. 256 bzw. 1024 Zeichen).",
+                    ephemeral=True
+                )
+            parsed_fields.append((name, value))
+        if len(parsed_fields) > 25:
+            return await interaction.response.send_message(
+                "❌ Ein Embed kann höchstens 25 Felder enthalten.", ephemeral=True
+            )
+        for name, value in parsed_fields:
+            card.add_field(name=name, value=value, inline=False)
+
+    if len(card) > 6000:
+        return await interaction.response.send_message(
+            "❌ Das Embed ist zu lang. Discord erlaubt insgesamt höchstens 6000 Zeichen.",
+            ephemeral=True
+        )
+
+    new_content = message.content if ping_text is None else (ping_text or None)
+    try:
+        await message.edit(content=new_content, embeds=[card, *message.embeds[1:]])
+    except discord.Forbidden:
+        return await interaction.response.send_message(
+            "❌ Discord erlaubt mir nicht, diese Nachricht zu bearbeiten.", ephemeral=True
+        )
+    except discord.HTTPException:
+        return await interaction.response.send_message(
+            "❌ Das Embed konnte nicht bearbeitet werden.", ephemeral=True
+        )
+
+    await interaction.response.send_message(
+        f"✅ Das Embed in {kanal.mention} wurde bearbeitet.", ephemeral=True
     )
 
 
